@@ -3,48 +3,30 @@ extends Node
 
 signal problem(message: String)
 
-const Ed25519 := preload("ed25519.gd")
-const PRIVATE_PREFIX := "302e020100300506032b657004220420"
-const PUBLIC_PREFIX := "302a300506032b6570032100"
-
 var _site := ""
 var _game := ""
-var _key := PackedByteArray()
-var _verifier := PackedByteArray()
+var _secret := ""
 var _listening := false
 
 
-static func generate_keys() -> Dictionary:
-	var key := Crypto.new().generate_random_bytes(32)
-	var private_key := Marshalls.raw_to_base64(PRIVATE_PREFIX.hex_decode() + key)
-	return {
-		"private_key": "-----BEGIN PRIVATE KEY-----\n" + private_key + "\n-----END PRIVATE KEY-----\n",
-		"public_key": _to_base64(PUBLIC_PREFIX.hex_decode() + Ed25519.public_key(key)),
-	}
-
-
-func start(site: String, game: String, private_key: String, verification_key: String) -> String:
+func start(site: String, game: String, secret: String) -> String:
 	if OS.has_feature("template") and not OS.has_feature("dedicated_server"):
-		return "Use PlayTokenServer in a dedicated server export. Never ship your key to players."
+		return "Use PlayTokenServer in a dedicated server export. Never ship your secret to players."
 	var fault := _choose(site, game)
 	if not fault.is_empty():
 		return fault
-	var body := ""
-	for line in private_key.split("\n"):
-		if not line.begins_with("-----"):
-			body += line.strip_edges()
-	_key = _strip(PRIVATE_PREFIX, body)
-	_verifier = _strip(PUBLIC_PREFIX, verification_key)
-	if _key.is_empty() or _verifier.is_empty():
-		return "Use the private key that generate_keys created and the verification key from Studio."
+	secret = secret.strip_edges()
+	if RegEx.create_from_string("^playtoken_[a-f0-9]{64}$").search(secret) == null:
+		return "Use the secret that your server received when you approved it in Studio."
+	_secret = secret
 	return ""
 
 
-func begin_connection(site: String, game: String, public_key: String) -> Dictionary:
+func begin_connection(site: String, game: String) -> Dictionary:
 	var fault := _choose(site, game)
 	if not fault.is_empty():
 		return {"error": fault}
-	var reply := await _post("/v2/pairing", JSON.stringify({"game": game, "publicKey": public_key}))
+	var reply := await _post("/v2/pairing", JSON.stringify({"game": game}))
 	if not reply.has("error"):
 		reply["url"] = _site + "/studio/connect?game=" + game + "#" + str(reply.code)
 	return reply
@@ -60,7 +42,7 @@ func wait_for_approval(connection: Dictionary) -> Dictionary:
 			return {"error": "Connection declined in Studio."}
 		if reply.status == "approved":
 			return {
-				"verification_key": reply.verificationKey,
+				"secret": reply.secret,
 				"contract": reply.contract,
 				"chain": int(reply.chain),
 			}
@@ -70,11 +52,9 @@ func wait_for_approval(connection: Dictionary) -> Dictionary:
 
 func create_checkout(reference: String, price: String, options := {}) -> Dictionary:
 	var input := {"reference": reference, "price": price}
-	for name: String in ["outcomes", "weights", "player"]:
+	for name: String in ["outcomes", "weights"]:
 		if options.has(name):
 			input[name] = options[name]
-	if input.has("player") and str(input.player).strip_edges().is_empty():
-		return {"error": "Omit player for guest checkout or supply a linked player ID."}
 	return await _call("create", input)
 
 
@@ -84,14 +64,6 @@ func get_checkout(reference: String) -> Dictionary:
 
 func get_settlement(reference: String) -> Dictionary:
 	return await _call("statement", {"reference": reference})
-
-
-func begin_link(player: String) -> Dictionary:
-	return await _call("begin", {"player": player})
-
-
-func complete_link(player: String, link: String) -> Dictionary:
-	return await _call("complete", {"player": player, "link": link})
 
 
 func listen(deliver: Callable) -> void:
@@ -119,9 +91,7 @@ func deliver_next(deliver: Callable) -> Dictionary:
 	var envelope := await _call("event", {})
 	if envelope.is_empty() or envelope.has("error"):
 		return envelope
-	var delivery := await _work(
-		verify.bind(str(envelope.body), str(envelope.timestamp), str(envelope.signature))
-	)
+	var delivery := verify(str(envelope.body), str(envelope.timestamp), str(envelope.signature))
 	if delivery.has("error"):
 		return delivery
 	if await deliver.call(delivery) != true:
@@ -133,8 +103,8 @@ func deliver_next(deliver: Callable) -> Dictionary:
 func verify(body: String, timestamp: String, signature: String) -> Dictionary:
 	if not timestamp.is_valid_int() or absi(_now() - timestamp.to_int()) > 90:
 		return {"error": "Missing or expired delivery signature."}
-	var signed := ("webhook-v2\n" + _game + "\n" + timestamp + "\n" + body).to_utf8_buffer()
-	if not Ed25519.verify(_verifier, signed, _from_base64(signature)):
+	var expected := _sign(["webhook-v2", _game, timestamp, body]).to_utf8_buffer()
+	if _secret.is_empty() or not Crypto.new().constant_time_compare(expected, signature.to_utf8_buffer()):
 		return {"error": "Invalid delivery signature."}
 	var data: Variant = JSON.parse_string(body)
 	var order := RegEx.create_from_string("^0x[0-9a-f]{64}$")
@@ -152,7 +122,6 @@ func verify(body: String, timestamp: String, signature: String) -> Dictionary:
 		"reference": data.reference,
 		"granted": data.type == "checkout.granted",
 		"outcome": data.get("outcome", ""),
-		"player": data.get("player", ""),
 		"buyer": data.buyer,
 		"price": data.price,
 		"paid_units": data.paid.units,
@@ -164,35 +133,25 @@ func verify(body: String, timestamp: String, signature: String) -> Dictionary:
 
 
 func _call(action: String, input: Dictionary) -> Dictionary:
-	if _key.is_empty():
-		return {"error": "Call start with your keys first."}
+	if _secret.is_empty():
+		return {"error": "Call start with your secret first."}
 	var body := JSON.stringify(input)
 	var timestamp := str(_now())
 	var nonce := Crypto.new().generate_random_bytes(16).hex_encode()
-	var message := "\n".join(["v2", _site, _game, action, timestamp, nonce, body])
-	var signed := await _work(_sign.bind(message.to_utf8_buffer()))
 	return await _post(
 		"/v2/server/" + action + "?game=" + _game,
 		body,
 		[
 			"playtoken-time: " + timestamp,
 			"playtoken-nonce: " + nonce,
-			"playtoken-signature: " + str(signed.signature),
+			"playtoken-signature: " + _sign(["v2", _site, _game, action, timestamp, nonce, body]),
 		]
 	)
 
 
-func _sign(message: PackedByteArray) -> Dictionary:
-	return {"signature": _to_base64(Ed25519.sign(_key, message))}
-
-
-func _work(job: Callable) -> Dictionary:
-	var box := {}
-	var task := WorkerThreadPool.add_task(func() -> void: box["result"] = job.call())
-	while not WorkerThreadPool.is_task_completed(task):
-		await get_tree().process_frame
-	WorkerThreadPool.wait_for_task_completion(task)
-	return box.result
+func _sign(parts: Array) -> String:
+	var message := "\n".join(PackedStringArray(parts)).to_utf8_buffer()
+	return Crypto.new().hmac_digest(HashingContext.HASH_SHA256, _secret.to_utf8_buffer(), message).hex_encode()
 
 
 func _post(path: String, body: String, headers: Array = []) -> Dictionary:
@@ -230,22 +189,3 @@ func _choose(site: String, game: String) -> String:
 
 static func _now() -> int:
 	return int(Time.get_unix_time_from_system())
-
-
-static func _to_base64(bytes: PackedByteArray) -> String:
-	return Marshalls.raw_to_base64(bytes).replace("+", "-").replace("/", "_").trim_suffix("=").trim_suffix("=")
-
-
-static func _from_base64(text: String) -> PackedByteArray:
-	if RegEx.create_from_string("^[A-Za-z0-9_+/-]+={0,2}$").search(text) == null:
-		return PackedByteArray()
-	var plain := text.rstrip("=").replace("-", "+").replace("_", "/")
-	return Marshalls.base64_to_raw(plain + "=".repeat((4 - plain.length() % 4) % 4))
-
-
-static func _strip(prefix: String, text: String) -> PackedByteArray:
-	var raw := _from_base64(text)
-	var head := prefix.hex_decode()
-	if raw.size() != head.size() + 32 or raw.slice(0, head.size()) != head:
-		return PackedByteArray()
-	return raw.slice(head.size())
