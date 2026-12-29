@@ -6,7 +6,7 @@ const BRIDGE := """globalThis.playTokenPaymentsCall ??= (site, game, method, inp
 		.then((sdk) => sdk.engineCall(game, method, input))
 		.then(
 			(result) => answer(JSON.stringify(result)),
-			(error) => answer(JSON.stringify({ error: String(error.message || error) })),
+			(error) => answer(JSON.stringify({ error: String(error.message || error), cancelled: error.code === 4001 })),
 		)"""
 
 var _site := ""
@@ -33,34 +33,16 @@ func pay(url: String) -> Dictionary:
 	if not url.begins_with(start) or pattern.search(order) == null:
 		return {"error": "Use the payment link that your game server created."}
 	if OS.has_feature("web"):
-		return await _call("pay", order)
+		return await _pay_in_page(order)
 	if OS.shell_open(url) != OK:
 		return {"error": "Could not open the browser."}
 	return {}
 
 
-func connect_wallet() -> Dictionary:
-	return await _call("connect")
-
-
-func refresh() -> Dictionary:
-	return await _call("state")
-
-
-func disconnect_wallet() -> Dictionary:
-	return await _call("disconnect")
-
-
-func buy(item: String) -> Dictionary:
-	return await _call("purchase", item)
-
-
-func _call(method: String, input := "") -> Dictionary:
-	if not OS.has_feature("web"):
-		return {"error": "Buying without a game server works in web builds only."}
+func _pay_in_page(order: String) -> Dictionary:
 	JavaScriptBridge.eval(BRIDGE, true)
 	var answer := Answer.new()
 	var callback := JavaScriptBridge.create_callback(answer.receive)
-	JavaScriptBridge.get_interface("globalThis").playTokenPaymentsCall(_site, _game, method, input, callback)
+	JavaScriptBridge.get_interface("globalThis").playTokenPaymentsCall(_site, _game, "pay", order, callback)
 	var text: String = await answer.arrived
 	return JSON.parse_string(text)

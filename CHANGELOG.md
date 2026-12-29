@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.0
+
+- The payment names the item. Give `create_checkout` a `name`, and players read "Pay $4.99 for Red cape". Without it they read "Pay $4.99 in" and the name of your game.
+- Give it the `player` too, and a friend who is asked to pay sees who asked. Both are optional, up to 40 letters.
+- `pay` answers with `cancelled` set to `true` in a web build when the player closes the payment, so your game can tell that from a problem. `error` is there as before.
+
+## 0.3.0
+
+- Every sale now comes from your game server. `connect_wallet`, `refresh`, `disconnect_wallet` and `buy` are gone, together with the payment items in Studio. A web build on an older version that calls them can no longer sell. Create the order with `create_checkout` on your server and open it with `pay`, which works as before.
+- Give a player their money back from Sales in Studio, and your server hears about it. `listen` receives a delivery whose `type` is `refund`, after the sale itself was delivered. It has the sale's `reference` and `order` and its own `id`.
+- PlayToken sends refunds only to servers on this version. `granted` is false for them. Check `type` and take the item back, or return `true` to leave it with the player.
+- Players can ask someone else to pay with a link that works for three days. The item goes to the player who asked. Your game changes nothing.
+- Sell a monthly pass. Give `create_checkout` a `pass`, the player signs once and PlayToken charges every 30 days, 12 times at most. `listen` receives a delivery whose `type` is `pass` after every payment and when the pass is over.
+- A delivery has `type`, `refund_tx`, `pass`, `pass_paid` and `pass_until`.
+
 ## 0.2.0
 
 Version 0.1.0 stops working with PlayToken. Update, then connect your game server once more.

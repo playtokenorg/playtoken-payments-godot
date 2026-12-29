@@ -3,6 +3,9 @@ extends Node
 
 signal problem(message: String)
 
+const SALE_EVENTS := ["checkout.granted", "checkout.refunded"]
+const LATER_EVENTS := ["refund", "pass"]
+
 var _site := ""
 var _game := ""
 var _secret := ""
@@ -52,7 +55,7 @@ func wait_for_approval(connection: Dictionary) -> Dictionary:
 
 func create_checkout(reference: String, price: String, options := {}) -> Dictionary:
 	var input := {"reference": reference, "price": price}
-	for name: String in ["outcomes", "weights"]:
+	for name: String in ["name", "player", "outcomes", "weights", "pass"]:
 		if options.has(name):
 			input[name] = options[name]
 	return await _call("create", input)
@@ -88,7 +91,7 @@ func stop() -> void:
 
 
 func deliver_next(deliver: Callable) -> Dictionary:
-	var envelope := await _call("event", {})
+	var envelope := await _call("event", {"events": LATER_EVENTS})
 	if envelope.is_empty() or envelope.has("error"):
 		return envelope
 	var delivery := verify(str(envelope.body), str(envelope.timestamp), str(envelope.signature))
@@ -107,28 +110,37 @@ func verify(body: String, timestamp: String, signature: String) -> Dictionary:
 	if _secret.is_empty() or not Crypto.new().constant_time_compare(expected, signature.to_utf8_buffer()):
 		return {"error": "Invalid delivery signature."}
 	var data: Variant = JSON.parse_string(body)
-	var order := RegEx.create_from_string("^0x[0-9a-f]{64}$")
+	if not data is Dictionary:
+		return {"error": "Unexpected PlayToken event."}
+	var number := RegEx.create_from_string("^0x[0-9a-f]{64}$")
+	var types := SALE_EVENTS if data.get("eventId") == data.get("order") else LATER_EVENTS
 	if (
-		not data is Dictionary
-		or data.get("game") != _game
-		or data.get("eventId") != data.get("order")
-		or order.search(str(data.get("order"))) == null
-		or data.get("type") not in ["checkout.granted", "checkout.refunded"]
+		data.get("game") != _game
+		or number.search(str(data.get("eventId"))) == null
+		or number.search(str(data.get("order"))) == null
+		or data.get("type") not in types
 	):
 		return {"error": "Unexpected PlayToken event."}
+	var paid: Variant = data.get("paid")
+	var coin: Dictionary = paid if paid is Dictionary else {}
 	return {
-		"id": data.order,
+		"id": data.eventId,
+		"type": data.type,
 		"order": data.order,
-		"reference": data.reference,
+		"reference": data.get("reference", ""),
 		"granted": data.type == "checkout.granted",
 		"outcome": data.get("outcome", ""),
-		"buyer": data.buyer,
-		"price": data.price,
-		"paid_units": data.paid.units,
-		"paid_coin": data.paid.address,
-		"contract": data.contract,
-		"chain": int(data.chain),
-		"tx": data.tx,
+		"buyer": data.get("buyer", ""),
+		"price": data.get("price", ""),
+		"paid_units": coin.get("units", ""),
+		"paid_coin": coin.get("address", ""),
+		"contract": data.get("contract", ""),
+		"chain": int(data.get("chain", 0)),
+		"tx": data.get("tx", ""),
+		"refund_tx": data.get("refund", ""),
+		"pass": data.get("pass", ""),
+		"pass_paid": paid is bool and paid,
+		"pass_until": int(data.get("until", 0)),
 	}
 
 
