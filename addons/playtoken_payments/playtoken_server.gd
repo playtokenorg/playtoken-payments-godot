@@ -10,9 +10,12 @@ var _site := ""
 var _game := ""
 var _secret := ""
 var _listening := false
+var _environment := "test"
 
 
-func start(site: String, game: String, secret: String) -> String:
+func start(site: String, game: String, secret: String, environment := "test") -> String:
+	if environment not in ["test", "simulation"]:
+		return "Live payments are locked."
 	if OS.has_feature("template") and not OS.has_feature("dedicated_server"):
 		return "Use PlayTokenServer in a dedicated server export. Never ship your secret to players."
 	var fault := _choose(site, game)
@@ -21,6 +24,7 @@ func start(site: String, game: String, secret: String) -> String:
 	secret = secret.strip_edges()
 	if RegEx.create_from_string("^playtoken_[a-f0-9]{64}$").search(secret) == null:
 		return "Use the secret that your server received when you approved it in Studio."
+	_environment = environment
 	_secret = secret
 	return ""
 
@@ -47,10 +51,60 @@ func wait_for_approval(connection: Dictionary) -> Dictionary:
 			return {
 				"secret": reply.secret,
 				"contract": reply.contract,
+				"coin": reply.get("coin", ""),
 				"chain": int(reply.chain),
 			}
 		await get_tree().create_timer(1.5).timeout
 	return {"error": "Connection expired. Start again."}
+
+
+func select_live(profile: Dictionary, current: Dictionary) -> Dictionary:
+	return await _call("selectEditor", {
+		"environment": "live",
+		"chain": int(profile.get("chain", 0)),
+		"contract": profile.get("contract", ""),
+		"coin": profile.get("coin", ""),
+		"editor": current.get("editor", ""),
+		"revision": int(current.get("revision", 0)),
+	})
+
+
+func authorize_live(current: Dictionary) -> Dictionary:
+	return await _call("authorizeLive", {
+		"environment": "live",
+		"editor": current.get("editor", ""),
+		"revision": int(current.get("revision", 0)),
+	})
+
+
+func prepare_simulation() -> Dictionary:
+	return await _call("prepareSimulation", {})
+
+
+func select_simulation(profile: Dictionary, current: Dictionary) -> Dictionary:
+	return await _call("selectEditor", {
+		"environment": "simulation",
+		"chain": int(profile.get("chain", 0)),
+		"contract": profile.get("simulationContract", ""),
+		"coin": profile.get("coin", ""),
+		"editor": current.get("editor", ""),
+		"revision": int(current.get("revision", 0)),
+	})
+
+
+func editor_status(editor := "") -> Dictionary:
+	return await _call("editorStatus", {"environment": "test", "editor": editor})
+
+
+func select_test(profile: Dictionary, current := {}) -> Dictionary:
+	return await _call("selectEditor", {
+		"environment": "test",
+		"chain": int(profile.get("chain", 0)),
+		"contract": profile.get("contract", ""),
+		"coin": profile.get("coin", ""),
+		"editor": current.get("editor", ""),
+		"revision": int(current.get("revision", 0)),
+	})
 
 
 func create_checkout(reference: String, price: String, options := {}) -> Dictionary:
@@ -58,6 +112,14 @@ func create_checkout(reference: String, price: String, options := {}) -> Diction
 	for name: String in ["name", "player", "outcomes", "weights", "pass"]:
 		if options.has(name):
 			input[name] = options[name]
+	if options.has("selection") or _environment == "simulation":
+		var selection: Dictionary = options.get("selection", {})
+		if selection.get("game") != _game or selection.get("environment") != _environment:
+			return {"error": "Check the current editor selection and try again."}
+		input.editor = selection.get("editor", "")
+		input.environment = selection.get("environment", "")
+		input.revision = int(selection.get("revision", 0))
+		return await _call("editorCreate", input)
 	return await _call("create", input)
 
 
@@ -116,6 +178,7 @@ func verify(body: String, timestamp: String, signature: String) -> Dictionary:
 	var types := SALE_EVENTS if data.get("eventId") == data.get("order") else LATER_EVENTS
 	if (
 		data.get("game") != _game
+		or data.get("environment", "test") != _environment
 		or number.search(str(data.get("eventId"))) == null
 		or number.search(str(data.get("order"))) == null
 		or data.get("type") not in types
@@ -124,6 +187,8 @@ func verify(body: String, timestamp: String, signature: String) -> Dictionary:
 	var paid: Variant = data.get("paid")
 	var coin: Dictionary = paid if paid is Dictionary else {}
 	return {
+		"game": data.game,
+		"environment": _environment,
 		"id": data.eventId,
 		"type": data.type,
 		"order": data.order,
@@ -145,6 +210,8 @@ func verify(body: String, timestamp: String, signature: String) -> Dictionary:
 
 
 func _call(action: String, input: Dictionary) -> Dictionary:
+	if _environment == "simulation" and action in ["event", "ack", "get", "statement"]:
+		input.environment = _environment
 	if _secret.is_empty():
 		return {"error": "Call start with your secret first."}
 	var body := JSON.stringify(input)
