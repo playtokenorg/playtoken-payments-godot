@@ -6,7 +6,7 @@ Sell items inside your Godot game. Players pay in USDC from their own wallet, an
 
 ## Install
 
-Download `playtoken-payments-godot-0.7.1.zip` from [Releases](https://github.com/playtokenorg/playtoken-payments-godot/releases) and unzip it into your project folder. It adds `addons/playtoken_payments`. There is no plugin to turn on. Tested with Godot 4.7.
+Download `playtoken-payments-godot-0.8.0.zip` from [Releases](https://github.com/playtokenorg/playtoken-payments-godot/releases) and unzip it into your project folder. It adds `addons/playtoken_payments`. There is no plugin to turn on. Tested with Godot 4.7.
 
 The addon has two parts. `PlayTokenClient` ships in the game. `PlayTokenServer` signs with your server's secret and refuses to start in a build for players. Export your server with the **Dedicated Server** mode.
 
@@ -27,15 +27,6 @@ var approval := await server.wait_for_approval(connection)
 ```
 
 Save `approval.secret` on the server. PlayToken never shows it again. Never put it in a build that players download, and never commit it. If you lose it, connect again.
-
-## Switch payment environments
-
-The Unity plugin routes new local editor orders to Anvil in **Test** and Base Sepolia in **Live**. Staging uses Base Sepolia. USDC on either network has no cash value. Mainnet is locked. The Unity editor handles setup and selection. Player builds and independent game servers keep their own connection.
-
-For a game already paired with both networks, keep the two approved clients on your server. Use `select_live` with the paired Base Sepolia profile and current session on the local client. Before each new Live checkout call `authorize_live` with that selection. Check that the signed request succeeded and the returned site, game ID, chain 84532, store and token match the approval. Only then use the separate staging client with its own credential. If the selection is stale or the service is unavailable, stop. Never fall back to another network. The staging client returns `test` for its environment. Keep the chain ID with each order to identify its network.
-
-Use a unique reference across the game. Record the environment, game, reference, recipient and terms before requesting checkout. Keep both listeners running with separate inventories. Recover the original order by reference on its original connection. Match every signed delivery to the saved order. Commit the event ID and inventory change together before acknowledging, including for refunds.
-
 
 ## Sell an item
 
@@ -63,19 +54,6 @@ A web build shows the payment inside the page. Save its web address under Game p
 - The player can press **Ask someone to pay** and send the link to someone else. The order then stays open for three days. `delivery.buyer` is the wallet that paid, so hand the item to the player you saved with the order.
 - `delivery.type` is `refund` when you gave the player their money back in Studio. Take back the item of `delivery.order`.
 - For a random drop add `"outcomes": [...]` and `"weights": [...]` to the third value. The weights add up to 256, and players see the odds.
-
-### Sell a monthly pass
-
-```gdscript
-var order := await server.create_checkout("pass-1", "4.99", {"pass": "gold-pass", "name": "Gold pass"})
-```
-
-Call `listen` before you create the first pass. PlayToken charges the player every 30 days, 12 times at most. Your server gets a delivery whose `type` is `pass` after every payment and one more when the pass is over:
-
-- `pass_paid` is true while the pass is paid and false when it is over. Save it with the player of your `reference`.
-- `delivery["pass"]` is the pass ID, `pass_until` is the end of the paid days in Unix seconds and `order` stays the same for the whole pass. `granted` is false for these deliveries.
-- A renewal can arrive a moment after `pass_until`, so take the pass away only when `pass_paid` is false.
-- To sell the pass to the player again, create a new order with a new reference.
 
 Moving to PlayToken's live site later changes only `site`, `game` and your secret. The addon stays the same.
 

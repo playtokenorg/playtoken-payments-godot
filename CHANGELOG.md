@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.0
+
+- PlayToken sells no monthly passes for now, so `create_checkout` takes no `pass`. A delivery has no `pass`, `pass_paid` and `pass_until`. Fixed items and random drops work as before.
+- One connection for one game. `start` takes no environment, and `select_test`, `select_live`, `select_simulation`, `prepare_simulation`, `authorize_live` and `editor_status` are gone. A delivery has no `environment`.
+
+## 0.7.2
+
+- Calling `listen` right after `stop` no longer leaves the old listener running next to the new one.
+
 ## 0.7.1
 
 Clarify which network handles checkout and how the editor selection relates to staging.
