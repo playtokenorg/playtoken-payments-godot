@@ -6,7 +6,7 @@ Sell items inside your Godot game. Players pay in USDC from their own wallet, an
 
 ## Install
 
-Download `playtoken-payments-godot-0.8.0.zip` from [Releases](https://github.com/playtokenorg/playtoken-payments-godot/releases) and unzip it into your project folder. It adds `addons/playtoken_payments`. There is no plugin to turn on. Tested with Godot 4.7.
+Download `playtoken-payments-godot-0.8.1.zip` from [Releases](https://github.com/playtokenorg/playtoken-payments-godot/releases) and unzip it into your project folder. It adds `addons/playtoken_payments`. There is no plugin to turn on. Tested with Godot 4.7.
 
 The addon has two parts. `PlayTokenClient` ships in the game. `PlayTokenServer` signs with your server's secret and refuses to start in a build for players. Export your server with the **Dedicated Server** mode.
 

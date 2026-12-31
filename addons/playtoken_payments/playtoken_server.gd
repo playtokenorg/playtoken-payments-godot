@@ -79,9 +79,11 @@ func listen(deliver: Callable) -> void:
 	var session := _session
 	var backoff := 0.5
 	while _listening and session == _session and is_inside_tree():
-		var result := await deliver_next(deliver)
+		var result := await _next()
 		if not result.has("error"):
 			backoff = 0.5
+			result = await _hand(result, deliver)
+		if not result.has("error"):
 			continue
 		problem.emit(str(result.error))
 		if not is_inside_tree():
@@ -95,8 +97,16 @@ func stop() -> void:
 
 
 func deliver_next(deliver: Callable) -> Dictionary:
-	var envelope := await _call("event", {"events": LATER_EVENTS})
-	if envelope.is_empty() or envelope.has("error"):
+	var envelope := await _next()
+	return envelope if envelope.has("error") else await _hand(envelope, deliver)
+
+
+func _next() -> Dictionary:
+	return await _call("event", {"events": LATER_EVENTS})
+
+
+func _hand(envelope: Dictionary, deliver: Callable) -> Dictionary:
+	if envelope.is_empty():
 		return envelope
 	var delivery := verify(str(envelope.body), str(envelope.timestamp), str(envelope.signature))
 	if delivery.has("error"):
