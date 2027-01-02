@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.2
+
+Handle connection and order errors in the example. Start one listener, save each purchase reference and commit inventory and delivery IDs together.
+
 ## 0.8.1
 
 - One order that your game cannot save no longer slows down the orders after it. `listen` asks for the next order after half a second, and PlayToken offers the refused one again about 15 seconds later.

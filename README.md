@@ -6,7 +6,7 @@ Sell items inside your Godot game. Players pay in USDC from their own wallet, an
 
 ## Install
 
-Download `playtoken-payments-godot-0.8.1.zip` from [Releases](https://github.com/playtokenorg/playtoken-payments-godot/releases) and unzip it into your project folder. It adds `addons/playtoken_payments`. There is no plugin to turn on. Tested with Godot 4.7.
+Download `playtoken-payments-godot-0.8.2.zip` from [Releases](https://github.com/playtokenorg/playtoken-payments-godot/releases) and unzip it into your project folder. It adds `addons/playtoken_payments`. There is no plugin to turn on. Tested with Godot 4.7.
 
 The addon has two parts. `PlayTokenClient` ships in the game. `PlayTokenServer` signs with your server's secret and refuses to start in a build for players. Export your server with the **Dedicated Server** mode.
 
@@ -19,26 +19,62 @@ Every sale starts on your game server. It creates the order, so a player cannot 
 Register the game in [Studio](https://staging.playtoken.io/studio) and copy its ID from Connection. Then run this once. It waits for you to approve the server in Studio.
 
 ```gdscript
-var server := PlayTokenServer.new()
-add_child(server)
-var connection := await server.begin_connection(site, game)
-print("Open ", connection.url, " and match code ", connection.code)
-var approval := await server.wait_for_approval(connection)
+func connect_game(site: String, game: String) -> void:
+    var server := PlayTokenServer.new()
+    add_child(server)
+    var connection := await server.begin_connection(site, game)
+    if connection.has("error"):
+        push_error("Could not start the connection.")
+        return
+    print("Open ", connection.url, " and match code ", connection.code)
+    var approval := await server.wait_for_approval(connection)
+    if not approval.has("secret"):
+        push_error("The server was not approved.")
+        return
+    if not store_private_config(site, game, approval.secret, approval.chain, approval.contract):
+        push_error("Could not save the connection. Reconnect before selling.")
 ```
 
-Save `approval.secret` on the server. PlayToken never shows it again. Never put it in a build that players download, and never commit it. If you lose it, connect again.
+Implement `store_private_config` with your server's private storage outside the project. Never commit the secret or include it in a player export. Reconnecting replaces it.
 
 ## Sell an item
 
-Add the `PlayTokenServer` node to the scene tree before you call it.
+On the dedicated server, add one listener at startup. The database and player functions below belong to your game. Keep the same server node for every purchase.
 
 ```gdscript
-var fault := server.start(site, game, secret)
-var order := await server.create_checkout("sale-1", "4.99", {"name": "Red cape", "player": "Mia"})
-server.listen(func(delivery): return save_once(delivery))
+var server := PlayTokenServer.new()
+
+func start_shop(site: String, game: String, secret: String) -> bool:
+    add_child(server)
+    var fault := server.start(site, game, secret)
+    if not fault.is_empty():
+        push_error(fault)
+        return false
+    server.problem.connect(func(_message): push_warning("Delivery pending. Check the game server."))
+    server.listen(save_once)
+    return true
+
+func buy_cape(purchase_id: String, player_id: String) -> void:
+    var reference := Crypto.new().generate_random_bytes(16).hex_encode()
+    var sale = await orders.find_or_create(purchase_id, player_id, reference, "Red cape", "4.99")
+    if not sale or sale.recipient != player_id:
+        return
+    var order := await server.create_checkout(sale.reference, sale.price, {"name": sale.item})
+    if order.has("error"):
+        show_retry(purchase_id)
+        return
+    if not await orders.bind_checkout(sale.reference, order.id):
+        show_retry(purchase_id)
+        return
+    if not order.get("url", "").is_empty():
+        send_to_player(player_id, order.url)
+    else:
+        show_status(player_id, order.status)
 ```
 
-Send `order.url` to the player's game, which opens the payment:
+Start selling only if `start_shop` returns `true`. Stop the listener with `server.stop()` when the server shuts down.
+
+On the player's game, open the URL you received.
 
 ```gdscript
 var shop := PlayTokenClient.new(site, game)
@@ -49,13 +85,24 @@ A web build shows the payment inside the page. Save its web address under Game p
 
 - `name` is the item's name and `player` is the player's name in your game. Both are optional, up to 40 letters. The payment then says "Pay $4.99 for Red cape", and a friend who gets the link sees who asked.
 - `start` returns an empty string when the secret is fine. Problems while listening arrive in the `problem` signal.
-- A delivery counts as saved when your function returns `true`. Save the item and the delivery ID together. The same delivery can arrive twice.
-- Hand over the item only when `delivery.granted` is true and its reference and price match your saved order.
 - The player can press **Ask someone to pay** and send the link to someone else. The order then stays open for three days. `delivery.buyer` is the wallet that paid, so hand the item to the player you saved with the order.
-- `delivery.type` is `refund` when you gave the player their money back in Studio. Take back the item of `delivery.order`.
 - For a random drop add `"outcomes": [...]` and `"weights": [...]` to the third value. The weights add up to 256, and players see the odds.
 
+### Save each delivery once
+
+1. Make a new purchase ID on the server for each intentional purchase. Use the authenticated player ID. In one transaction, find the row by game and purchase ID or insert the proposed random reference, recipient, product, price, chain and contract. Always return the stored reference. Retry the same purchase ID after a timeout or restart.
+2. Save the returned checkout ID before sending its URL. Allow the same ID on retry and refuse a different one. If the game stops before this write, repeat the original request with the stored reference.
+3. In `save_once`, lock the purchase by game and reference. Check its order ID, chain, contract, price and any draw outcome. With a coupon, compare the saved list price to the delivery price even when the amount paid is lower. Leave unmatched events pending for reconciliation.
+4. Insert `delivery.id` with a unique constraint on game and event ID. Only on a new insert, grant the saved recipient's item for `checkout.granted`, close a failed draw without a grant for `checkout.refunded`, or reverse the original grant for `refund`. A reversal has its own event ID.
+5. Commit the event and inventory in the same transaction, then return `true`, including for an already committed event. Roll back a failed transaction. Return `false` on failure. All listeners must share this database.
+
+Read `order.get("deliveryFailedAt")` after `await server.get_checkout(reference)` and an error check. The value is the Unix time in seconds. It appears when delivery is overdue and clears on acknowledgement or a settled refund. Check the saved purchase before asking for another payment.
+
 Moving to PlayToken's live site later changes only `site`, `game` and your secret. The addon stays the same.
+
+## Verify and update
+
+For a [release download](https://github.com/playtokenorg/playtoken-payments-godot/releases), get `SHA256SUMS` from the same release and run `shasum -a 256 -c SHA256SUMS` in the download directory. Pin the version in your project. Use the latest release for fixes. Check the changelog and test a purchase and refund before updating.
 
 ## Help
 
